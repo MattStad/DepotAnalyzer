@@ -118,8 +118,8 @@ class MacroDashboard {
   }
 
   /* ─── Free, no-key, direct-CORS macro sources ──────────────────
-     NY Fed (Fed funds), BLS (US CPI/unemployment/payrolls), ECB (Euro/DE HICP),
-     World Bank (GDP growth). All official APIs with CORS — no proxy, no key. */
+     NY Fed (Fed funds), BLS (US CPI/unemployment/payrolls), ECB (deposit rate),
+     Eurostat (HICP, GDP growth). All official APIs with CORS — no proxy, no key. */
 
   async _fetchNYFedEFFR() {
     const hit = this._cget('nyfed_effr'); if (hit !== null) return hit;
@@ -149,39 +149,26 @@ class MacroDashboard {
     } catch { return null; }
   }
 
-  /* ECB SDMX-JSON series → [{ date, value }] ascending. resource = "FLOW/KEY". */
-  async _fetchECBSeries(resource, n = 24) {
-    const ck = 'ecbs_' + resource;
+  /* Eurostat JSON-stat dataset → { GEO: [{ date, value }] } ascending, or null.
+     The geo and time dimensions vary; every other dimension must be fixed in `query`. */
+  async _fetchEurostat(dataset, query, geos, n, ttl) {
+    const ck = 'estat_' + dataset;
     const hit = this._cget(ck); if (hit !== null) return hit;
     try {
-      const r = await fetch(`https://data-api.ecb.europa.eu/service/data/${resource}?format=jsondata&lastNObservations=${n}`);
+      const geo = geos.map(g => `&geo=${g}`).join('');
+      const r = await fetch(`https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/${dataset}?format=JSON&${query}${geo}&lastTimePeriod=${n}`);
+      if (!r.ok) return null;
       const d = await r.json();
-      const ds = d?.dataSets?.[0];
-      const series = ds && Object.values(ds.series || {})[0];
-      const obs = series?.observations;
-      const times = d?.structure?.dimensions?.observation?.[0]?.values?.map(v => v.id);
-      if (!obs || !times) return null;
-      const arr = Object.keys(obs)
-        .map(k => ({ date: times[+k], value: parseFloat(obs[k][0]) }))
-        .filter(x => x.date && !isNaN(x.value))
-        .sort((a, b) => a.date.localeCompare(b.date));
-      if (!arr.length) return null;
-      this._cset(ck, arr, 86_400_000);
-      return arr;
-    } catch { return null; }
-  }
-
-  /* World Bank annual GDP growth (NY.GDP.MKTP.KD.ZG) for USA, Euro area, Germany. */
-  async _fetchWorldBankGDP() {
-    const hit = this._cget('wb_gdp'); if (hit !== null) return hit;
-    try {
-      const r = await fetch('https://api.worldbank.org/v2/country/USA;EMU;DEU/indicator/NY.GDP.MKTP.KD.ZG?format=json&per_page=400&mrv=9');
-      const d = await r.json();
-      if (!Array.isArray(d?.[1])) return null;
-      const by = { USA: {}, EMU: {}, DEU: {} };
-      for (const x of d[1]) if (x.value != null && by[x.countryiso3code]) by[x.countryiso3code][x.date] = x.value;
-      this._cset('wb_gdp', by, 604_800_000);   // 7 days (annual data)
-      return by;
+      const times = Object.entries(d.dimension.time.category.index).sort((a, b) => a[1] - b[1]);
+      const out = {};
+      for (const [g, gi] of Object.entries(d.dimension.geo.category.index)) {
+        out[g] = times
+          .map(([date, ti]) => ({ date, value: d.value[gi * times.length + ti] }))
+          .filter(x => x.value != null);
+      }
+      if (!Object.values(out).some(a => a.length)) return null;
+      this._cset(ck, out, ttl);
+      return out;
     } catch { return null; }
   }
 
@@ -280,7 +267,7 @@ class MacroDashboard {
       wtiR, brentR, ngR, copperR, wheatR, cornR,
       fxR, cryptoR, ecbR, fngR, boeR,
       yComR, yYldR,
-      effrR, blsCpiR, blsUnempR, blsNfpR, ecbCpiEuR, ecbCpiDeR, wbGdpR,
+      effrR, blsCpiR, blsUnempR, blsNfpR, hicpR, euGdpR,
     ] = await Promise.allSettled([
       k ? this._av({ function: 'FEDERAL_FUNDS_RATE', interval: 'monthly' },   'fed_rate',    TTL_ECON) : Promise.resolve(null),
       k ? this._av({ function: 'CPI',                interval: 'monthly' },   'cpi',         TTL_ECON) : Promise.resolve(null),
@@ -309,21 +296,22 @@ class MacroDashboard {
       this._fetchBLS('CUUR0000SA0'),             // US CPI index → YoY (live, no key)
       this._fetchBLS('LNS14000000'),             // US unemployment (live, no key)
       this._fetchBLS('CES0000000001'),           // US nonfarm payrolls (live, no key)
-      this._fetchECBSeries('ICP/M.U2.N.000000.4.ANR', 24),  // Euro-area HICP YoY
-      this._fetchECBSeries('ICP/M.DE.N.000000.4.ANR', 24),  // Germany HICP YoY
-      this._fetchWorldBankGDP(),                 // US/EU/DE GDP growth (annual)
+      // Euro-area & Germany HICP, annual rate (the ECB's ICP dataset ended in 2025-12)
+      this._fetchEurostat('prc_hicp_minr', 'unit=RCH_A&coicop18=TOTAL', ['EA', 'DE'], 24, 86_400_000),
+      // US/EU/DE real GDP growth, annual
+      this._fetchEurostat('naida_10_gdp', 'unit=CLV_PCH_PRE&na_item=B1GQ', ['US', 'EA20', 'DE'], 8, 604_800_000),
     ]);
 
     const v = r => r.status === 'fulfilled' ? r.value : null;
 
     const yCom = v(yComR), yYld = v(yYldR);
     const effr = v(effrR), blsCpi = v(blsCpiR), blsUnemp = v(blsUnempR), blsNfp = v(blsNfpR);
-    const ecbCpiEu = v(ecbCpiEuR), ecbCpiDe = v(ecbCpiDeR), wbGdp = v(wbGdpR);
+    const hicp = v(hicpR), euGdp = v(euGdpR);
 
     this.renderCentralBankRates(v(fedR), v(ecbR), v(boeR), effr);
-    this.renderCPI(v(cpiR), { blsCpi, ecbCpiEu, ecbCpiDe });
+    this.renderCPI(v(cpiR), { blsCpi, hicp });
     this.renderYieldCurve({ y3m: v(y3m), y2y: v(y2y), y5y: v(y5y), y10y: v(y10y), y30y: v(y30y), yahoo: yYld });
-    this.renderGDP(v(gdpR), wbGdp);
+    this.renderGDP(v(gdpR), euGdp);
     this.renderLaborMarket(v(unemR), v(nfpR), { blsUnemp, blsNfp });
     this.renderCommodities({ wti: v(wtiR), brent: v(brentR), ng: v(ngR), copper: v(copperR), wheat: v(wheatR), corn: v(cornR), fx: v(fxR), yahoo: yCom });
     this.renderFX(v(fxR), v(cryptoR));
@@ -404,19 +392,21 @@ class MacroDashboard {
     }
     usLabels = usLabels.slice(-20); usVals = usVals.slice(-20);
 
-    // Euro-area & Germany HICP (annual rate %) from ECB, keyed by 'YYYY-MM'
-    const euMap = {}; (free.ecbCpiEu || []).forEach(o => euMap[o.date] = o.value);
-    const deMap = {}; (free.ecbCpiDe || []).forEach(o => deMap[o.date] = o.value);
+    // Euro-area & Germany HICP (annual rate %) from Eurostat, keyed by 'YYYY-MM'
+    const euMap = {}; (free.hicp?.EA || []).forEach(o => euMap[o.date] = o.value);
+    const deMap = {}; (free.hicp?.DE || []).forEach(o => deMap[o.date] = o.value);
 
     // Static fallback only if nothing live at all
     const staticLabels = ['2023-01','2023-04','2023-07','2023-10','2024-01','2024-04','2024-07','2024-10','2025-01','2025-04'];
-    let labels = usLabels.length ? usLabels
-               : (Object.keys(euMap).length ? Object.keys(euMap).sort().slice(-20) : staticLabels);
+    const usMap = Object.fromEntries(usLabels.map((l, i) => [l, usVals[i]]));
+    const anyLive = usLabels.length || Object.keys(euMap).length;
+    // Union of all months, so a month missing in one source still shows for the others
+    const labels = anyLive ? [...new Set([usMap, euMap, deMap].flatMap(Object.keys))].sort().slice(-20) : staticLabels;
     const n = labels.length;
 
-    const usData = usVals.length ? usVals : [6.4,4.9,3.2,3.2,3.1,3.4,2.9,2.6,3.0,2.8].slice(-n);
-    const euData = Object.keys(euMap).length ? labels.map(l => euMap[l] ?? null) : [8.6,7.0,5.3,2.9,2.8,2.4,2.6,2.3,2.4,2.2].slice(-n);
-    const deData = Object.keys(deMap).length ? labels.map(l => deMap[l] ?? null) : [8.7,7.2,6.2,3.8,2.9,2.2,2.4,2.0,2.2,2.1].slice(-n);
+    const usData = anyLive ? labels.map(l => usMap[l] ?? null) : [6.4,4.9,3.2,3.2,3.1,3.4,2.9,2.6,3.0,2.8].slice(-n);
+    const euData = anyLive ? labels.map(l => euMap[l] ?? null) : [8.6,7.0,5.3,2.9,2.8,2.4,2.6,2.3,2.4,2.2].slice(-n);
+    const deData = anyLive ? labels.map(l => deMap[l] ?? null) : [8.7,7.2,6.2,3.8,2.9,2.2,2.4,2.0,2.2,2.1].slice(-n);
 
     this.charts.cpi = new Chart(ctx, {
       type: 'line',
@@ -496,33 +486,31 @@ class MacroDashboard {
   }
 
   /* ─── GDP Growth Chart ───────────────────────────────────── */
-  renderGDP(gdpData, wbGdp) {
+  renderGDP(gdpData, euGdp) {
     const ctx = document.getElementById('gdp-chart')?.getContext('2d');
     if (!ctx) return;
     if (this.charts.gdp) { this.charts.gdp.destroy(); this.charts.gdp = null; }
 
     let labels, usData, euData, deData, usLabel = 'USA';
 
-    if (wbGdp?.USA && Object.keys(wbGdp.USA).length) {
-      // World Bank annual GDP growth (live, no key) — auto-rolls forward each year
-      const years = Object.keys(wbGdp.USA).sort().slice(-8);
-      const r1 = v => v != null ? +(+v).toFixed(1) : null;
-      labels = years;
-      usData = years.map(y => r1(wbGdp.USA[y]));
-      euData = years.map(y => r1(wbGdp.EMU?.[y]));
-      deData = years.map(y => r1(wbGdp.DEU?.[y]));
+    if (euGdp) {
+      // Eurostat annual real GDP growth (live, no key) — auto-rolls forward each year
+      const by = g => Object.fromEntries((euGdp[g] || []).map(o => [o.date, o.value]));
+      const us = by('US'), eu = by('EA20'), de = by('DE');
+      labels = [...new Set([us, eu, de].flatMap(Object.keys))].sort().slice(-8);
+      usData = labels.map(y => us[y] ?? null);
+      euData = labels.map(y => eu[y] ?? null);
+      deData = labels.map(y => de[y] ?? null);
       usLabel = 'USA (live)';
     } else {
-      // Fallback: Alpha Vantage quarterly, else static
+      // Fallback: Alpha Vantage quarterly (US only), else the last known annual figures
       const { labels: liveLabels, values: liveUS } = this._qoqAnnualized(gdpData, 10);
-      const fbLabels = ['Q1 23','Q2 23','Q3 23','Q4 23','Q1 24','Q2 24','Q3 24','Q4 24','Q1 25'];
-      const fbUS     = [2.2, 2.1, 4.9, 3.4, 1.6, 3.0, 2.8, 2.4, 1.6];
-      labels = liveLabels.length ? liveLabels : fbLabels;
-      usData = liveUS.length     ? liveUS     : fbUS;
-      const n = labels.length;
-      euData = [1.2, 0.6, 0.2, 0.2, 0.4, 0.8, 0.9, 0.9, 1.2].slice(-n);
-      deData = [-0.4, -0.3, -0.1, -0.3, -0.2, 0.2, 0.1, -0.2, 0.4].slice(-n);
-      usLabel = liveLabels.length ? 'USA (live)' : 'USA';
+      const live = liveLabels.length > 0;
+      labels = live ? liveLabels : ['2023', '2024', '2025'];
+      usData = live ? liveUS     : [2.9, 3.0, 2.3];
+      euData = live ? [] : [0.4, 1.3, 1.2];
+      deData = live ? [] : [-1.0, 0.0, 0.2];
+      usLabel = live ? 'USA (live)' : 'USA';
     }
 
     this.charts.gdp = new Chart(ctx, {

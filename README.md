@@ -39,8 +39,8 @@ No keys, no accounts. Everything is fetched live from free, official sources and
 - Prices, charts, fundamentals, commodities, the yield curve and the top ticker — Yahoo Finance
 - Fed funds rate — New York Fed
 - US inflation, unemployment and payrolls — Bureau of Labor Statistics
-- Euro-area and German inflation, and the ECB rate — European Central Bank
-- GDP growth for the US, euro area and Germany — World Bank
+- ECB rate — European Central Bank
+- Euro-area and German inflation, and GDP growth for the US, euro area and Germany — Eurostat
 - Exchange rates from open.er-api.com, crypto from CoinGecko, market sentiment from Alternative.me
 
 Yahoo doesn't send CORS headers, so those calls go through a small relay of my own that only forwards the three endpoints the app needs. If it is down, two public CORS proxies serve as a fallback. The Bank of England, Japan, Switzerland and Australia policy rates are the only figures left as static references; there's no free feed for them a browser can reach directly.
