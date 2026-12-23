@@ -41,7 +41,7 @@ class MacroDashboard {
 
   /* ─── Free APIs (no key needed) ─────────────────────────── */
   async _fetchECBRate() {
-    const hit = this._cget('ecb_dfr');
+    const hit = this._cget('ecb_dfr2');
     if (hit !== null) return hit;
     try {
       // ECB Deposit Facility Rate — free, CORS-allowed (SDMX-JSON)
@@ -56,8 +56,12 @@ class MacroDashboard {
       const keys = Object.keys(obs).map(Number).sort((a, b) => b - a);
       const val  = parseFloat(obs[String(keys[0])][0]);
       if (isNaN(val)) return null;
-      this._cset('ecb_dfr', val, 86_400_000);
-      return val;
+      // The series only holds the dates on which the rate changed, so [1] is the previous rate
+      const prev = keys.length > 1 ? parseFloat(obs[String(keys[1])][0]) : null;
+      const date = d?.structure?.dimensions?.observation?.[0]?.values?.[keys[0]]?.id ?? null;
+      const out  = { rate: val, prev, date };
+      this._cset('ecb_dfr2', out, 86_400_000);
+      return out;
     } catch { return null; }
   }
 
@@ -261,6 +265,10 @@ class MacroDashboard {
     const COM_SYMS = ['GC=F','SI=F','CL=F','BZ=F','NG=F','HG=F','ZW=F','ZC=F'];
     const YLD_SYMS = ['^IRX','2YY=F','^FVX','^TNX','^TYX'];
 
+    // One slow source must not hold back the whole dashboard: after 8 s it counts as missing.
+    const cap = p => Promise.race([p, new Promise(res => setTimeout(res, 8000, null))]);
+    const ecbLate = this._fetchECBRate();
+
     const [
       fedR, cpiR, gdpR, unemR, nfpR,
       y3m, y2y, y5y, y10y, y30y,
@@ -287,7 +295,7 @@ class MacroDashboard {
       k ? this._av({ function: 'CORN',         interval: 'monthly' }, 'com_corn',   TTL_MARKET) : Promise.resolve(null),
       this._fetchFX(),
       this._fetchCrypto(),
-      this._fetchECBRate(),
+      ecbLate,
       this._fetchFearGreed(),
       this._fetchBoERate(),   // optional — CORS may block; graceful fallback
       this._fetchYahooSpark(COM_SYMS, '1mo'),   // live commodities, no key
@@ -300,7 +308,7 @@ class MacroDashboard {
       this._fetchEurostat('prc_hicp_minr', 'unit=RCH_A&coicop18=TOTAL', ['EA', 'DE'], 24, 86_400_000),
       // US/EU/DE real GDP growth, annual
       this._fetchEurostat('naida_10_gdp', 'unit=CLV_PCH_PRE&na_item=B1GQ', ['US', 'EA20', 'DE'], 8, 604_800_000),
-    ]);
+    ].map(cap));
 
     const v = r => r.status === 'fulfilled' ? r.value : null;
 
@@ -309,6 +317,7 @@ class MacroDashboard {
     const hicp = v(hicpR), euGdp = v(euGdpR);
 
     this.renderCentralBankRates(v(fedR), v(ecbR), v(boeR), effr);
+    if (!v(ecbR)) ecbLate.then(ecb => { if (ecb) this.renderCentralBankRates(v(fedR), ecb, v(boeR), effr); }).catch(() => {});
     this.renderCPI(v(cpiR), { blsCpi, hicp });
     this.renderYieldCurve({ y3m: v(y3m), y2y: v(y2y), y5y: v(y5y), y10y: v(y10y), y30y: v(y30y), yahoo: yYld });
     this.renderGDP(v(gdpR), euGdp);
@@ -327,7 +336,8 @@ class MacroDashboard {
   }
 
   /* ─── Central Bank Rates ─────────────────────────────────── */
-  renderCentralBankRates(fedData, ecbRate, boeData, effr) {
+  renderCentralBankRates(fedData, ecb, boeData, effr) {
+    const ecbUp = ecb?.prev != null && ecb.rate > ecb.prev, ecbDown = ecb?.prev != null && ecb.rate < ecb.prev;
     const fedLatest = this._latest(fedData);
     // Prefer NY Fed effective rate (live, no key) over Alpha Vantage
     const fedRate   = effr?.rate ?? (fedLatest ? parseFloat(fedLatest.value) : null);
@@ -363,7 +373,7 @@ class MacroDashboard {
 
     document.getElementById('cb-rates').innerHTML = `<div class="rate-grid">
       ${card('Fed (USA)',         fedRate !== null ? fedRate.toFixed(2) + '%' : '—', fedDate || '—', fedTrend, 'var(--green)', fedNote, fedRate !== null)}
-      ${card('EZB (Einlagesatz)',ecbRate  !== null ? ecbRate.toFixed(2) + '%' : '—', 'live', '↓', 'var(--green)', 'Senkungszyklus', ecbRate !== null)}
+      ${card('EZB (Einlagesatz)', ecb ? ecb.rate.toFixed(2) + '%' : '—', ecb?.date?.substring(0, 7) || '—', ecbUp ? '↑' : ecbDown ? '↓' : '→', ecbUp ? 'var(--yellow)' : 'var(--green)', ecbUp ? 'Zuletzt erhöht' : ecbDown ? 'Zuletzt gesenkt' : 'Unverändert', !!ecb)}
       ${card('Bank of England',   boeRate.toFixed(2) + '%', boeDateLabel, '↓', 'var(--green)', 'Senkungszyklus', boeLive)}
       ${OTHER.map(b => card(b.name, b.rate.toFixed(2) + '%', b.date, b.trend, b.col, b.note, false)).join('')}
     </div>`;
