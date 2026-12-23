@@ -55,37 +55,29 @@ const ISIN_MAP = (() => {
   return m;
 })();
 
-/* ── Shared CORS-proxy fetch (free, no API key, no account) ───────────────
-   Browsers block cross-origin calls to Yahoo Finance, so we race the request
-   through several free public CORS proxies in PARALLEL and take the first that
-   returns valid JSON. Parallel (not sequential) means one slow/blocked proxy
-   never holds up the others — the fastest reachable one wins in ~1-2s. */
+/* ── Shared market-data fetch (free, no API key, no account) ───────────────
+   Browsers block cross-origin calls to Yahoo Finance. Our own small relay
+   (netlify/functions/yahoo.mjs in the mywebsite repo) forwards them. Only if it
+   is down do we race the free public CORS proxies, which come and go. */
+const YAHOO_RELAY = 'https://matsta.at/.netlify/functions/yahoo?path=';
+
 async function proxyFetchJson(targetUrl, { timeout = 9000 } = {}) {
-  const builders = [
-    u => [`https://corsproxy.io/?url=${encodeURIComponent(u)}`, false],
-    u => [`https://proxy.corsfix.com/?${u}`, false],
-    u => [`https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`, false],
-    u => [`https://api.allorigins.win/get?url=${encodeURIComponent(u)}`, true],
-    u => [`https://api.cors.lol/?url=${encodeURIComponent(u)}`, false],
-    u => [`https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`, false],
-    u => [`https://thingproxy.freeboard.io/fetch/${u}`, false],
-  ];
-  const attempt = async (make) => {
-    const [purl, wrap] = make(targetUrl);
-    const ctrl = new AbortController();
-    const to = setTimeout(() => ctrl.abort(), timeout);
-    try {
-      const res = await fetch(purl, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
-      if (!res.ok) throw new Error('status ' + res.status);
-      let data;
-      if (wrap) { const w = await res.json(); data = typeof w.contents === 'string' ? JSON.parse(w.contents) : w.contents; }
-      else { data = await res.json(); }
-      if (!data) throw new Error('empty');
-      return data;
-    } finally { clearTimeout(to); }
+  const attempt = async (purl) => {
+    const res = await fetch(purl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(timeout) });
+    if (!res.ok) throw new Error('status ' + res.status);
+    const data = await res.json();
+    if (!data) throw new Error('empty');
+    return data;
   };
-  try { return await Promise.any(builders.map(attempt)); }
-  catch { return null; }   // every proxy failed
+  const { pathname, search } = new URL(targetUrl);
+  try { return await attempt(YAHOO_RELAY + encodeURIComponent(pathname + search)); }
+  catch { /* relay down: try the public proxies */ }
+  try {
+    return await Promise.any([
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+      `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`,
+    ].map(attempt));
+  } catch { return null; }
 }
 
 /* Stock Research — live data from Yahoo Finance (free, no key) */
@@ -440,6 +432,7 @@ class StockResearch {
     }
 
     // Insider transactions only via Alpha Vantage (SEC data, optional)
+    document.getElementById('insider-card').hidden = !key;
     if (key) this.fetchInsiderTransactions(ticker, key);
     else this.renderInsiders([]);
   }

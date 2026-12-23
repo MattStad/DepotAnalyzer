@@ -270,7 +270,7 @@
     <!-- ── STOCK RESEARCH ──────────────────────────────────── -->
     <section id="section-research" class="section hidden">
       <div class="section-header">
-        <div><h1>Stock Research</h1><p class="section-sub">Deep-dive valuation, insiders, and analyst consensus</p></div>
+        <div><h1>Stock Research</h1><p class="section-sub">Price, valuation, key figures and peer comparison</p></div>
       </div>
 
       <div class="search-bar-hero" style="position:relative">
@@ -283,7 +283,7 @@
       <div id="research-empty" class="empty-state">
         <i class="fas fa-chart-line fa-3x" style="color:var(--accent-cyan);margin-bottom:16px;"></i>
         <h3>Search for any stock</h3>
-        <p>Enter a ticker symbol to get valuation metrics, analyst ratings, insider activity, and peer comparisons</p>
+        <p>Enter a ticker, name or ISIN to get the price chart, valuation metrics, key figures and a peer comparison</p>
         <div class="quick-tickers">
           <span style="color:var(--text3);font-size:11px;align-self:center">🇦🇹</span>
           <button class="pill-btn" onclick="research.search('EBS.VIE')">Erste</button>
@@ -347,7 +347,7 @@
             <div class="card-body chart-body"><canvas id="peer-chart"></canvas></div></div>
         </div>
 
-        <div class="card">
+        <div class="card" id="insider-card" hidden>
           <div class="card-header"><h3>Insider Activity</h3></div>
           <div class="table-wrap">
             <table class="data-table">
